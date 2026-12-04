@@ -16,6 +16,7 @@ import java.util.regex.Pattern;
 
 import static java.util.stream.Collectors.joining;
 import static java.util.stream.Collectors.toList;
+import static org.apache.solr.client.solrj.util.ClientUtils.escapeQueryChars;
 import static uk.ac.ebi.atlas.solr.bioentities.BioentityPropertyName.BIOENTITY_IDENTIFIER;
 import static uk.ac.ebi.atlas.solr.bioentities.BioentityPropertyName.SYMBOL;
 import static uk.ac.ebi.atlas.solr.analytics.query.AnalyticsSolrQueryTree.Operator.OR;
@@ -77,7 +78,7 @@ public class AnalyticsSolrQueryTree {
 
         @Override
         public String toString() {
-            return  String.format("%s:\"%s\"", searchField, searchValue);
+            return String.format("%s:\"%s\"", escapeQueryChars(searchField), escapeQueryChars(searchValue));
         }
 
         @Override

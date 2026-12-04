@@ -27,6 +27,8 @@ public class FacetStreamBuilder<T extends CollectionProxy<?>> extends TupleStrea
     private final ImmutableSet.Builder<Metric> metricsBuilder = ImmutableSet.builder();
     private final ImmutableSet.Builder<FieldComparator> sortsBuilder = ImmutableSet.builder();
     private SolrQuery solrQuery;
+    // retrieve all by default, see https://issues.apache.org/jira/browse/SOLR-11836
+    private int limit = Integer.MAX_VALUE;
 
     public FacetStreamBuilder(T collectionProxy, Collection<SchemaField<T>> bucketFields) {
         this.collectionProxy = collectionProxy;
@@ -84,11 +86,15 @@ public class FacetStreamBuilder<T extends CollectionProxy<?>> extends TupleStrea
         return this;
     }
 
+    public FacetStreamBuilder<T> withLimit(int limit) {
+        this.limit = limit;
+        return this;
+    }
+
     @Override
     protected TupleStream getRawTupleStream() {
         Metric[] metrics = metricsBuilder.build().toArray(new Metric[0]);
         FieldComparator[] sorts = sortsBuilder.build().toArray(new FieldComparator[0]);
-        int limit = Integer.MAX_VALUE;  // retrieve all, see https://issues.apache.org/jira/browse/SOLR-11836
 
         try {
             String zkHost = ((CloudSolrClient) collectionProxy.solrClient).getZkHost();

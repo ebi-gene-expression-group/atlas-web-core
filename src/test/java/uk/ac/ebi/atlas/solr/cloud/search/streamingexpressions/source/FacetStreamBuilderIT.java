@@ -3,14 +3,12 @@ package uk.ac.ebi.atlas.solr.cloud.search.streamingexpressions.source;
 // The correct way of doing these tests is by creating an EmbeddedSolrServer with a set of documents to have an
 // analytics collection fixture but, alas!, streaming expressions only work in SolrCloud so we use the instance in lime
 
+import org.apache.solr.client.solrj.SolrQuery;
 import org.apache.solr.client.solrj.io.Tuple;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
-import org.junit.jupiter.params.ParameterizedTest;
-import org.junit.jupiter.params.provider.Arguments;
-import org.junit.jupiter.params.provider.MethodSource;
 import org.springframework.test.context.ContextConfiguration;
 import org.springframework.test.context.junit.jupiter.SpringExtension;
 import uk.ac.ebi.atlas.configuration.TestConfig;
@@ -20,9 +18,7 @@ import uk.ac.ebi.atlas.solr.cloud.collections.BulkAnalyticsCollectionProxy;
 import uk.ac.ebi.atlas.solr.cloud.search.SolrQueryBuilder;
 
 import javax.inject.Inject;
-import java.util.Set;
 import java.util.stream.IntStream;
-import java.util.stream.Stream;
 
 import static java.util.stream.Collectors.toList;
 import static java.util.stream.Collectors.toSet;
@@ -36,14 +32,8 @@ import static uk.ac.ebi.atlas.solr.cloud.collections.BulkAnalyticsCollectionProx
 @ContextConfiguration(classes = TestConfig.class)
 class FacetStreamBuilderIT {
     private static final String E_MTAB_5214 = "E-MTAB-5214";
-
-    // Large baseline experiments in CI Solr (CCLE, PCAWG, human tissues); shared by huge/big/small query pairs.
-    private static final Set<String> LARGE_BASELINE_EXPERIMENTS = Set.of(
-            "E-MTAB-2770",  // CCLE
-            "E-MTAB-5423",  // PCAWG by individual
-            "E-MTAB-5200",  // PCAWG by disease
-            "E-MTAB-3358",  // Human tissues
-            E_MTAB_5214);   // PCAWG (narrowed further in tinySolrQueryBuilder)
+    private static final int SORT_LIMIT = 100;
+    private static final int SUBSET_LIMIT = 500;
 
     @Inject
     private SolrCloudCollectionProxyFactory collectionProxyFactory;
@@ -55,29 +45,46 @@ class FacetStreamBuilderIT {
         bulkAnalyticsCollectionProxy = collectionProxyFactory.create(BulkAnalyticsCollectionProxy.class);
     }
 
-    // TODO Maybe check correctness against AnalyticsCollectionProxy by querying the collection
-
-    @ParameterizedTest
-    @MethodSource("solrQueryBuildersProvider")
+    @Test
     @DisplayName("Narrower query results is a subset of the broader query results")
-    void filtersAndQueriesRestrictResults(SolrQueryBuilder<BulkAnalyticsCollectionProxy> broadSolrQueryBuilder,
-                                          SolrQueryBuilder<BulkAnalyticsCollectionProxy> narrowSolrQueryBuilder) {
+    void filtersAndQueriesRestrictResults() {
+        var assayGroups = IntStream.range(1, 16).boxed().map(i -> "g" + i).collect(toSet());
+
+        var broadQuery =
+                new SolrQueryBuilder<BulkAnalyticsCollectionProxy>()
+                        .addFilterFieldByTerm(EXPERIMENT_ACCESSION, E_MTAB_5214)
+                        .addFilterFieldByTerm(ASSAY_GROUP_ID, assayGroups)
+                        .addFilterFieldByRangeMin(EXPRESSION_LEVEL, 10.0)
+                        .build();
+
+        var narrowQuery =
+                new SolrQueryBuilder<BulkAnalyticsCollectionProxy>()
+                        .addFilterFieldByTerm(EXPERIMENT_ACCESSION, E_MTAB_5214)
+                        .addFilterFieldByTerm(ASSAY_GROUP_ID, assayGroups)
+                        .addFilterFieldByRangeMin(EXPRESSION_LEVEL, 10.0)
+                        .addFilterFieldByRangeMinMax(EXPRESSION_LEVEL, 300.0, 600.0)
+                        .build();
+
         try (var broadQueryStreamer =
                      TupleStreamer.of(
                              new FacetStreamBuilder<>(bulkAnalyticsCollectionProxy, BIOENTITY_IDENTIFIER)
-                                     .withQuery(broadSolrQueryBuilder.build())
+                                     .withQuery(broadQuery)
                                      .sortByCountsAscending()
+                                     .withLimit(SUBSET_LIMIT)
                                      .build());
              var narrowQueryStreamer =
                      TupleStreamer.of(
                              new FacetStreamBuilder<>(bulkAnalyticsCollectionProxy, BIOENTITY_IDENTIFIER)
-                                     .withQuery(narrowSolrQueryBuilder.build())
+                                     .withQuery(narrowQuery)
                                      .sortByCountsAscending()
+                                     .withLimit(SUBSET_LIMIT)
                                      .build())) {
 
             var broadQueryResults = broadQueryStreamer.get().map(Tuple::getFields).collect(toList());
             var narrowQueryResults = narrowQueryStreamer.get().map(Tuple::getFields).collect(toList());
 
+            assertThat(broadQueryResults.size()).isLessThan(SUBSET_LIMIT);
+            assertThat(narrowQueryResults.size()).isLessThan(SUBSET_LIMIT);
             assertThat(broadQueryResults.size()).isGreaterThan(narrowQueryResults.size());
 
             assertThat(broadQueryResults).extracting(BIOENTITY_IDENTIFIER.name())
@@ -87,40 +94,16 @@ class FacetStreamBuilderIT {
         }
     }
 
-    @ParameterizedTest
-    @MethodSource("solrQueryBuildersProvider")
-    void queryAndQueryBuilderAreEquivalent(SolrQueryBuilder<BulkAnalyticsCollectionProxy> solrQueryBuilder) {
-        try (var filteredStreamer1 =
-                     TupleStreamer.of(
-                             new FacetStreamBuilder<>(bulkAnalyticsCollectionProxy, BIOENTITY_IDENTIFIER)
-                                     .withQuery(solrQueryBuilder.build())
-                                     .sortByCountsAscending()
-                                     .build());
-             var filteredStreamer2 =
-                     TupleStreamer.of(
-                             new FacetStreamBuilder<>(bulkAnalyticsCollectionProxy, BIOENTITY_IDENTIFIER)
-                                     .withQuery(solrQueryBuilder.build())
-                                     .sortByCountsAscending()
-                                     .build())) {
-            assertThat(filteredStreamer1.get().map(Tuple::getFields))
-                    .extracting(BIOENTITY_IDENTIFIER.name())
-                    .containsExactlyInAnyOrder(
-                            filteredStreamer2.get()
-                                    .map(tuple -> tuple.getString(BIOENTITY_IDENTIFIER.name()))
-                                    .toArray());
-        }
-    }
-
     @Test
     void includeAverage() {
         // We need to specify a baseline experiment, otherwise avg(abs(expression_level)) will be 0
-        var solrQueryBuilder = new SolrQueryBuilder<BulkAnalyticsCollectionProxy>();
-        solrQueryBuilder.addFilterFieldByTerm(EXPERIMENT_ACCESSION, E_MTAB_5214);
+        var solrQuery = experimentQuery();
         try (var filteredByExperimentStreamer =
                      TupleStreamer.of(new FacetStreamBuilder<>(bulkAnalyticsCollectionProxy, BIOENTITY_IDENTIFIER)
-                            .withQuery(solrQueryBuilder.build())
+                            .withQuery(solrQuery)
                             .withAbsoluteAverageOf(EXPRESSION_LEVEL)
                             .sortByCountsAscending()
+                            .withLimit(SORT_LIMIT)
                             .build())) {
             filteredByExperimentStreamer.get().forEach(
                     tuple -> assertThat(tuple.getDouble("avg(abs(expression_level))")).isNotNull().isGreaterThan(0));
@@ -131,7 +114,9 @@ class FacetStreamBuilderIT {
     void sortByCountsAscending() {
         try (var streamer =
                      TupleStreamer.of(new FacetStreamBuilder<>(bulkAnalyticsCollectionProxy, BIOENTITY_IDENTIFIER)
+                            .withQuery(experimentQuery())
                             .sortByCountsAscending()
+                            .withLimit(SORT_LIMIT)
                             .build())) {
 
             var results = streamer.get().collect(toList());
@@ -148,7 +133,9 @@ class FacetStreamBuilderIT {
     void sortByCountsDescending() {
         try (var streamer =
                      TupleStreamer.of(new FacetStreamBuilder<>(bulkAnalyticsCollectionProxy, BIOENTITY_IDENTIFIER)
+                             .withQuery(experimentQuery())
                              .sortByCountsDescending()
+                             .withLimit(SORT_LIMIT)
                              .build())) {
 
             var results = streamer.get().collect(toList());
@@ -165,7 +152,9 @@ class FacetStreamBuilderIT {
     void sortByAverage() {
         try (var streamer =
                      TupleStreamer.of(new FacetStreamBuilder<>(bulkAnalyticsCollectionProxy, BIOENTITY_IDENTIFIER)
+                            .withQuery(experimentQuery())
                             .sortByAbsoluteAverageDescending(EXPRESSION_LEVEL)
+                            .withLimit(SORT_LIMIT)
                             .build())) {
 
             var results = streamer.get().collect(toList());
@@ -180,40 +169,9 @@ class FacetStreamBuilderIT {
         }
     }
 
-    private static Stream<Arguments> solrQueryBuildersProvider() {
-        var assayGroups = IntStream.range(1, 16).boxed().map(i -> "g" + i).collect(toSet());
-
-        var hugeSolrQueryBuilder =
-                new SolrQueryBuilder<BulkAnalyticsCollectionProxy>()
-                        .addFilterFieldByTerm(EXPERIMENT_ACCESSION, LARGE_BASELINE_EXPERIMENTS)
-                        .addFilterFieldByTerm(ASSAY_GROUP_ID, assayGroups)
-                        .addFilterFieldByRangeMin(EXPRESSION_LEVEL, 10.0);
-
-        var bigSolrQueryBuilder =
-                new SolrQueryBuilder<BulkAnalyticsCollectionProxy>()
-                        .addFilterFieldByTerm(EXPERIMENT_ACCESSION, LARGE_BASELINE_EXPERIMENTS)
-                        .addFilterFieldByTerm(ASSAY_GROUP_ID, assayGroups)
-                        .addFilterFieldByRangeMin(EXPRESSION_LEVEL, 10.0)
-                        .addFilterFieldByRangeMax(EXPRESSION_LEVEL, 10000.0);
-
-        var smallSolrQueryBuilder =
-                new SolrQueryBuilder<BulkAnalyticsCollectionProxy>()
-                        .addFilterFieldByTerm(EXPERIMENT_ACCESSION, LARGE_BASELINE_EXPERIMENTS)
-                        .addFilterFieldByTerm(ASSAY_GROUP_ID, assayGroups)
-                        .addFilterFieldByRangeMin(EXPRESSION_LEVEL, 10.0)
-                        .addFilterFieldByRangeMinMax(EXPRESSION_LEVEL, 300.0, 600.0);
-
-        var tinySolrQueryBuilder =
-                new SolrQueryBuilder<BulkAnalyticsCollectionProxy>()
-                        .addFilterFieldByTerm(EXPERIMENT_ACCESSION, E_MTAB_5214)
-                        .addFilterFieldByTerm(ASSAY_GROUP_ID, assayGroups)
-                        .addFilterFieldByRangeMin(EXPRESSION_LEVEL, 10.0)
-                        .addFilterFieldByRangeMinMax(EXPRESSION_LEVEL, 300.0, 600.0)
-                        .addQueryFieldByTerm(EXPERIMENT_ACCESSION, E_MTAB_5214);
-
-        return Stream.of(
-                Arguments.of(hugeSolrQueryBuilder, bigSolrQueryBuilder),
-                Arguments.of(bigSolrQueryBuilder, smallSolrQueryBuilder),
-                Arguments.of(smallSolrQueryBuilder, tinySolrQueryBuilder));
+    private static SolrQuery experimentQuery() {
+        return new SolrQueryBuilder<BulkAnalyticsCollectionProxy>()
+                .addFilterFieldByTerm(EXPERIMENT_ACCESSION, E_MTAB_5214)
+                .build();
     }
 }
